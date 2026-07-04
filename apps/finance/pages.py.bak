@@ -1,0 +1,229 @@
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from modules.finance.pdf_importer import extract_transactions_from_pdf
+from modules.finance.services import (
+    import_transactions,
+    load_transactions,
+    get_spending_by_category,
+    update_transaction_category,
+)
+
+
+def show_finance_page():
+    st.title("Finance")
+    st.caption("Import credit card PDF statements, categorise spending, and view charts.")
+
+    tab1, tab2, tab3 = st.tabs([
+        "Dashboard",
+        "Import PDF Statement",
+        "Transactions",
+    ])
+
+    with tab1:
+        show_dashboard()
+
+    with tab2:
+        show_pdf_import_page()
+
+    with tab3:
+        show_transactions_page()
+
+
+def show_dashboard():
+    st.subheader("Spending Dashboard")
+
+    df = load_transactions()
+
+    if df.empty:
+        st.info("No transactions imported yet.")
+        return
+
+    df["transaction_date"] = pd.to_datetime(df["transaction_date"])
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        start_date = st.date_input(
+            "Start date",
+            value=df["transaction_date"].min().date()
+        )
+
+    with col2:
+        end_date = st.date_input(
+            "End date",
+            value=df["transaction_date"].max().date()
+        )
+
+    spending = get_spending_by_category(start_date, end_date)
+
+    if spending.empty:
+        st.info("No spending found for this period.")
+        return
+
+    spending["total_amount"] = spending["total_amount"].astype(float)
+
+    total_spending = spending["total_amount"].sum()
+
+    st.metric("Total spending", f"${total_spending:,.2f}")
+
+    st.markdown("### Spending by category")
+    st.dataframe(spending, use_container_width=True)
+
+    spending["percentage"] = spending["total_amount"] / total_spending * 100
+
+    major_spending = spending[spending["percentage"] >= 3].copy()
+    small_spending = spending[spending["percentage"] < 3].copy()
+
+    if not small_spending.empty:
+        other_row = pd.DataFrame([{
+            "category": "Other small items",
+            "total_amount": small_spending["total_amount"].sum(),
+            "percentage": small_spending["percentage"].sum(),
+        }])
+        chart_df = pd.concat([major_spending, other_row], ignore_index=True)
+    else:
+        chart_df = major_spending
+
+    fig = px.pie(
+        chart_df,
+        names="category",
+        values="total_amount",
+        hole=0.45,
+    )
+
+    fig.update_traces(
+        textposition="inside",
+        textinfo="percent",
+        hovertemplate="<b>%{label}</b><br>$%{value:,.2f}<br>%{percent}<extra></extra>",
+    )
+
+    fig.update_layout(
+        height=420,
+        margin=dict(l=20, r=20, t=30, b=20),
+        legend_title_text="Category",
+        font=dict(size=13),
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+
+def show_pdf_import_page():
+    st.subheader("Import Credit Card PDF Statement")
+
+    statement_year = st.number_input(
+        "Statement year",
+        min_value=2000,
+        max_value=2100,
+        value=pd.Timestamp.today().year,
+        step=1,
+    )
+
+    uploaded_file = st.file_uploader(
+        "Upload credit card statement PDF",
+        type=["pdf"]
+    )
+
+    if uploaded_file is None:
+        st.info("Upload a PDF credit card statement to begin.")
+        return
+
+    if st.button("Extract PDF"):
+        try:
+            saved_path, lines, transactions = extract_transactions_from_pdf(
+                uploaded_file,
+                int(statement_year),
+            )
+
+            st.session_state["pdf_saved_path"] = saved_path
+            st.session_state["pdf_lines"] = lines
+            st.session_state["pdf_transactions"] = transactions
+
+            st.success(f"PDF saved to NAS: {saved_path}")
+
+        except Exception as e:
+            st.error(f"PDF extraction failed: {e}")
+            return
+
+    if "pdf_lines" in st.session_state:
+        with st.expander("Show extracted PDF text"):
+            st.text("\n".join(st.session_state["pdf_lines"][:200]))
+
+    if "pdf_transactions" in st.session_state:
+        transactions = st.session_state["pdf_transactions"]
+        saved_path = st.session_state["pdf_saved_path"]
+
+        st.markdown("### Extracted transaction preview")
+
+        if transactions.empty:
+            st.warning("No transactions detected. This PDF format may need a custom parser.")
+            return
+
+        st.dataframe(transactions, use_container_width=True)
+
+        st.write(f"Detected transactions: {len(transactions)}")
+
+        if st.button("Import extracted transactions"):
+            imported, skipped = import_transactions(
+                transactions,
+                source_file=saved_path,
+            )
+
+            st.success(
+                f"Imported {imported} transactions. "
+                f"Skipped {skipped} duplicates/errors."
+            )
+
+
+def show_transactions_page():
+    st.subheader("Transactions")
+
+    df = load_transactions()
+
+    if df.empty:
+        st.info("No transactions imported yet.")
+        return
+
+    categories = [
+        "Uncategorised",
+        "Groceries",
+        "Transport",
+        "Coffee / Eating Out",
+        "Shopping",
+        "Health",
+        "Utilities",
+        "Subscriptions",
+        "Travel",
+        "Transfer / Payment",
+        "Other",
+    ]
+
+    selected_category = st.selectbox(
+        "Filter by category",
+        ["All"] + categories
+    )
+
+    display_df = df.copy()
+
+    if selected_category != "All":
+        display_df = display_df[display_df["category"] == selected_category]
+
+    st.dataframe(display_df, use_container_width=True)
+
+    st.markdown("### Change transaction category")
+
+    transaction_id = st.number_input(
+        "Transaction ID",
+        min_value=1,
+        step=1,
+    )
+
+    new_category = st.selectbox(
+        "New category",
+        categories,
+    )
+
+    if st.button("Update category"):
+        update_transaction_category(transaction_id, new_category)
+        st.success("Category updated. Refresh the page to see the change.")
