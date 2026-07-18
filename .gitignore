@@ -4,3 +4,35 @@ __pycache__/
 .env
 secrets/
 .streamlit/secrets.toml
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+credentials.json
+token.json
+client_secret*.json
+
+# Financial and uploaded documents
+uploads/
+statements/
+archive/
+
+# Database backups and local databases
+*.dump
+*.backup
+*.sqlite
+*.sqlite3
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Operating system
+.DS_Store
